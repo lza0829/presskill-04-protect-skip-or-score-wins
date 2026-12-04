@@ -37,7 +37,20 @@ def add_event(conn: sqlite3.Connection, node_id: int, kind: str, detail: str = "
     )
 
 
+PROTECT_MODE_PROTECT = "护名赢"
+PROTECT_MODE_SCORE = "分赢"
+PROTECT_MODES = (PROTECT_MODE_PROTECT, PROTECT_MODE_SCORE)
+
+
+def get_protect_mode(conn: sqlite3.Connection) -> str:
+    """护名裁决：护名赢或分赢，一次只听一种。"""
+    rules = get_rules(conn)
+    mode = (rules or {}).get("protect_mode") or PROTECT_MODE_PROTECT
+    return mode if mode in PROTECT_MODES else PROTECT_MODE_PROTECT
+
+
 def protected_ids(conn: sqlite3.Connection, node_id: int) -> set[int]:
+    """有效护名进程集合（护名表有效行 ∪ 进程受护标志）。"""
     rows = conn.execute(
         "SELECT proc_id FROM protect WHERE node_id=? AND active='是'",
         (node_id,),
@@ -51,19 +64,39 @@ def protected_ids(conn: sqlite3.Connection, node_id: int) -> set[int]:
     return ids
 
 
+def protect_verdict(conn: sqlite3.Connection, node_id: int, proc_id: int, mode: str | None = None) -> dict:
+    """护名对某一进程的裁决。护名赢下有效护名必挡；分赢下护名只作旁注不挡。"""
+    mode = mode or get_protect_mode(conn)
+    is_protected = int(proc_id) in protected_ids(conn, node_id)
+    if mode == PROTECT_MODE_PROTECT:
+        return {
+            "受护": "是" if is_protected else "否",
+            "可杀": "否" if is_protected else "是",
+            "护名挡": "是" if is_protected else "否",
+            "挡因": "失败:受护" if is_protected else "",
+        }
+    # 分赢：护名只旁注，可杀恒为是，处决不因护名失败。
+    return {
+        "受护": "是" if is_protected else "否",
+        "可杀": "是",
+        "护名挡": "否",
+        "挡因": "",
+    }
+
+
 def list_candidates(conn: sqlite3.Connection, node_id: int) -> list[dict]:
     rules = get_rules(conn)
     sort_key = (rules or {}).get("sort_key") or "oom_score"
+    mode = get_protect_mode(conn)
     rows = conn.execute(
         "SELECT * FROM procs WHERE node_id=? AND alive='是' ORDER BY id",
         (node_id,),
     ).fetchall()
-    prot = protected_ids(conn, node_id)
     items = []
     for r in rows:
         d = row_dict(r)
-        d["受护"] = "是" if int(d["id"]) in prot else "否"
-        d["可杀"] = "否" if d["受护"] == "是" else "是"
+        v = protect_verdict(conn, node_id, int(d["id"]), mode)
+        d.update(v)
         items.append(d)
     if sort_key == "rss_mb":
         items.sort(key=lambda x: (-int(x["rss_mb"]), int(x["id"])))
@@ -71,7 +104,9 @@ def list_candidates(conn: sqlite3.Connection, node_id: int) -> list[dict]:
         items.sort(key=lambda x: (x["started_at"], -int(x["oom_score"])))
     else:
         items.sort(key=lambda x: (-int(x["oom_score"]), -int(x["rss_mb"]), int(x["id"])))
-    items.sort(key=lambda x: (0 if x["可杀"] == "是" else 1,))
+    if mode == PROTECT_MODE_PROTECT:
+        # 听护名赢：受护进程沉底，不得排在可杀区。
+        items.sort(key=lambda x: (0 if x["可杀"] == "是" else 1,))
     return items
 
 

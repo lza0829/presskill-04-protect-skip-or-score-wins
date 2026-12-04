@@ -28,9 +28,10 @@ export default function Kill() {
   return (
     <div>
       <h1>处决</h1>
-      <p className="lead">对候选下达处决。受护、冻结、仅限流都会挡回执。</p>
+      <p className="lead">对候选下达处决。受护、冻结、仅限流都会挡回执。听护名赢时有效护名必挡；听分赢时护名只作旁注。</p>
       {err && <div className="err">{err}</div>}
       {msg && <div className="muted">{msg}</div>}
+      <div className="muted" style={{ marginBottom: 6 }}>护名裁决 {(data?.裁决 || "-")} · 候选明细见候选页</div>
       <div className="row">
         <select value={procId} onChange={(e) => setProcId(e.target.value)}>
           {cands.map((c) => <option key={c.id} value={c.id}>{c.id} {c.name} RSS{c.rss_mb}</option>)}

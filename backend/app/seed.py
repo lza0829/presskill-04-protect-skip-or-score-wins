@@ -28,8 +28,8 @@ def seed_if_empty() -> None:
             "INSERT INTO watermarks(node_id, low_pct, high_pct, crit_pct) VALUES (2, 60, 80, 92)"
         )
         conn.execute(
-            "INSERT INTO rules(id, trigger_score, sort_key, allow_kill, throttle_only, frozen) "
-            "VALUES (1, 85.0, 'oom_score', '是', '否', '否')"
+            "INSERT INTO rules(id, trigger_score, sort_key, allow_kill, throttle_only, frozen, protect_mode) "
+            "VALUES (1, 85.0, 'oom_score', '是', '否', '否', '护名赢')"
         )
         conn.execute(
             "INSERT INTO throttle(node_id, mode, cap_mb, at) VALUES (1, '关闭', 0, ?)",

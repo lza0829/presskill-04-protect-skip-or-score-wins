@@ -79,7 +79,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
           sort_key TEXT NOT NULL,
           allow_kill TEXT NOT NULL DEFAULT '是',
           throttle_only TEXT NOT NULL DEFAULT '否',
-          frozen TEXT NOT NULL DEFAULT '否'
+          frozen TEXT NOT NULL DEFAULT '否',
+          protect_mode TEXT NOT NULL DEFAULT '护名赢'
         );
         CREATE TABLE IF NOT EXISTS throttle (
           node_id INTEGER PRIMARY KEY,
@@ -128,3 +129,9 @@ def init_schema(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    # 旧库补列：护名裁决（护名赢 / 分赢）。一次只听一种。
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(rules)").fetchall()}
+    if "protect_mode" not in cols:
+        conn.execute(
+            "ALTER TABLE rules ADD COLUMN protect_mode TEXT NOT NULL DEFAULT '护名赢'"
+        )

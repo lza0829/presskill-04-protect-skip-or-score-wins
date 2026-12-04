@@ -32,6 +32,10 @@ class ProtectToggleIn(BaseModel):
     active: str
 
 
+class ProtectModeIn(BaseModel):
+    mode: str
+
+
 class GroupMoveIn(BaseModel):
     proc_id: int
     group_id: int
@@ -49,6 +53,7 @@ class RulesIn(BaseModel):
     allow_kill: str | None = None
     throttle_only: str | None = None
     frozen: str | None = None
+    protect_mode: str | None = None
 
 
 class NodeIn(BaseModel):
@@ -110,7 +115,7 @@ def candidates():
     with db() as conn:
         nid = om.active_node_id(conn)
         items = om.list_candidates(conn, nid)
-        return {"节点": nid, "候选": items, "压规": om.get_rules(conn)}
+        return {"节点": nid, "候选": items, "压规": om.get_rules(conn), "裁决": om.get_protect_mode(conn)}
 
 
 @router.get("/处决")
@@ -120,7 +125,7 @@ def kill_list():
         rows = conn.execute(
             "SELECT * FROM kill_log WHERE node_id=? ORDER BY id DESC LIMIT 40", (nid,)
         ).fetchall()
-        return {"节点": nid, "回执": [row_dict(r) for r in rows]}
+        return {"节点": nid, "回执": [row_dict(r) for r in rows], "裁决": om.get_protect_mode(conn)}
 
 
 @router.post("/处决")
@@ -137,17 +142,20 @@ def do_kill(body: KillIn):
         if not proc:
             raise HTTPException(404, "进程不存在")
         name = proc["name"]
+        mode = om.get_protect_mode(conn)
+        verdict = om.protect_verdict(conn, nid, body.proc_id, mode)
         result = "成功"
-        if rules.get("frozen") == "是":
+        if proc["alive"] != "是":
+            result = "失败:已死"
+        elif verdict["护名挡"] == "是":
+            # 护名赢：有效护名必挡，且不借冻结/限流冒充护名分叉。
+            result = verdict["挡因"]
+        elif rules.get("frozen") == "是":
             result = "失败:压规已冻结"
         elif rules.get("allow_kill") != "是" or rules.get("throttle_only") == "是":
             result = "失败:仅限流禁处决"
         elif th.get("mode") == "开启" and rules.get("throttle_only") == "是":
             result = "失败:限流档禁处决"
-        elif proc["alive"] != "是":
-            result = "失败:已死"
-        elif int(proc["id"]) in om.protected_ids(conn, nid):
-            result = "失败:受护"
         else:
             conn.execute(
                 "UPDATE procs SET alive='否' WHERE id=?", (body.proc_id,)
@@ -179,10 +187,11 @@ def throttle_set(body: ThrottleIn):
             "UPDATE throttle SET mode=?, cap_mb=?, at=? WHERE node_id=?",
             (body.mode, body.cap_mb, now(), nid),
         )
-        if body.mode == "开启":
-            conn.execute(
-                "UPDATE rules SET throttle_only='是' WHERE id=1"
-            )
+        # 稳态限流开关同步闸门，关闭限流即撤仅限流禁杀，避免残档冒充护名分叉。
+        conn.execute(
+            "UPDATE rules SET throttle_only=? WHERE id=1",
+            ("是" if body.mode == "开启" else "否",),
+        )
         om.add_event(conn, nid, "限流", f"{body.mode}|{body.cap_mb}")
         om.refresh_verify(conn, nid)
         return {"节点": nid, "限流": om.get_throttle(conn, nid)}
@@ -200,7 +209,19 @@ def protect_list():
             """,
             (nid,),
         ).fetchall()
-        return {"节点": nid, "护名": [row_dict(r) for r in rows]}
+        return {"节点": nid, "护名": [row_dict(r) for r in rows], "裁决": om.get_protect_mode(conn)}
+
+
+@router.post("/护名/裁决")
+def protect_mode_set(body: ProtectModeIn):
+    with db() as conn:
+        nid = om.active_node_id(conn)
+        if body.mode not in om.PROTECT_MODES:
+            raise HTTPException(422, "裁决只能是护名赢或分赢")
+        conn.execute("UPDATE rules SET protect_mode=? WHERE id=1", (body.mode,))
+        om.add_event(conn, nid, "护名裁决", body.mode)
+        om.refresh_verify(conn, nid)
+        return {"节点": nid, "裁决": om.get_protect_mode(conn)}
 
 
 @router.post("/护名")
@@ -307,16 +328,19 @@ def rules_get():
 def rules_set(body: RulesIn):
     with db() as conn:
         cur = om.get_rules(conn)
+        if body.protect_mode is not None and body.protect_mode not in om.PROTECT_MODES:
+            raise HTTPException(422, "裁决只能是护名赢或分赢")
         fields = {
             "trigger_score": body.trigger_score if body.trigger_score is not None else cur["trigger_score"],
             "sort_key": body.sort_key if body.sort_key is not None else cur["sort_key"],
             "allow_kill": body.allow_kill if body.allow_kill is not None else cur["allow_kill"],
             "throttle_only": body.throttle_only if body.throttle_only is not None else cur["throttle_only"],
             "frozen": body.frozen if body.frozen is not None else cur["frozen"],
+            "protect_mode": body.protect_mode if body.protect_mode is not None else cur.get("protect_mode", om.PROTECT_MODE_PROTECT),
         }
         conn.execute(
-            "UPDATE rules SET trigger_score=?, sort_key=?, allow_kill=?, throttle_only=?, frozen=? WHERE id=1",
-            (fields["trigger_score"], fields["sort_key"], fields["allow_kill"], fields["throttle_only"], fields["frozen"]),
+            "UPDATE rules SET trigger_score=?, sort_key=?, allow_kill=?, throttle_only=?, frozen=?, protect_mode=? WHERE id=1",
+            (fields["trigger_score"], fields["sort_key"], fields["allow_kill"], fields["throttle_only"], fields["frozen"], fields["protect_mode"]),
         )
         om.add_event(conn, om.active_node_id(conn), "改压规", str(fields))
         return {"压规": om.get_rules(conn)}
